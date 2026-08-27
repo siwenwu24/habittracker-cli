@@ -10,6 +10,7 @@ from .core import (
     HabitError,
     add_habit,
     current_streak,
+    list_habits,
     longest_streak,
     mark_done,
     summary,
@@ -65,6 +66,24 @@ def build_parser():
 
     p_backups = sub.add_parser("backups", help="list the backups in the bucket")
     p_backups.add_argument("--credentials")
+
+    p_restore = sub.add_parser(
+        "restore", help="download a backup and rebuild the local database from it"
+    )
+    p_restore.add_argument("--credentials")
+    p_restore.add_argument(
+        "--key", help="backup to restore (default: the most recent one)"
+    )
+    p_restore.add_argument(
+        "--to-csv",
+        metavar="PATH",
+        help="only download the backup to PATH, leaving the database alone",
+    )
+    p_restore.add_argument(
+        "--yes",
+        action="store_true",
+        help="do not ask before replacing the local database",
+    )
 
     return parser
 
@@ -167,6 +186,47 @@ def cmd_backups(conn, args):
         print("  %s" % _describe(item))
 
 
+def cmd_restore(conn, args):
+    store = BackupStore.from_file(args.credentials)
+    key = args.key or store.latest_backup()
+    if not key:
+        print("no backups found in %s" % store.bucket, file=sys.stderr)
+        return 1
+
+    if args.to_csv:
+        store.download(key, args.to_csv)
+        print("downloaded %s to %s" % (key, args.to_csv))
+        return 0
+
+    if not args.yes and not _confirm(conn, key):
+        print("restore cancelled")
+        return 1
+
+    with tempfile.TemporaryDirectory() as workdir:
+        local = Path(workdir) / "restore.csv"
+        store.download(key, local)
+        with open(local, encoding="utf-8", newline="") as handle:
+            rows = exporter.read_csv(handle)
+        habits, completions = exporter.rebuild(conn, rows)
+
+    print(
+        "restored %d habit(s) and %d completion(s) from %s"
+        % (habits, completions, key)
+    )
+    return 0
+
+
+def _confirm(conn, key):
+    existing = len(list_habits(conn))
+    print(
+        "about to replace the local database (%d habit(s)) with %s" % (existing, key)
+    )
+    if not sys.stdin.isatty():
+        print("not a terminal; re-run with --yes to confirm", file=sys.stderr)
+        return False
+    return input("continue? [y/N] ").strip().lower() in ("y", "yes")
+
+
 COMMANDS = {
     "add": cmd_add,
     "list": cmd_list,
@@ -176,6 +236,7 @@ COMMANDS = {
     "export": cmd_export,
     "backup": cmd_backup,
     "backups": cmd_backups,
+    "restore": cmd_restore,
 }
 
 

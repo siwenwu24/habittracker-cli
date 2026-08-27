@@ -6,7 +6,7 @@ from a real (fake-valued) file and the BackupStore code runs unmodified.
 
 import pytest
 
-from habittracker import cli, storage
+from habittracker import cli, core, db, storage
 from tests.fakes import FakeS3Client
 
 SECRET = "s3cret-value-should-never-be-printed"
@@ -146,3 +146,148 @@ def test_backups_lists_newest_first(seeded_db, creds_path, cloud, capsys):
 def test_backups_when_the_bucket_is_empty(seeded_db, creds_path, cloud, capsys):
     assert run(seeded_db, creds_path, "backups") == 0
     assert "no backups" in capsys.readouterr().out
+
+
+# --- restore ----------------------------------------------------------------
+
+
+def test_backup_then_restore_on_a_fresh_database(
+    seeded_db, creds_path, cloud, tmp_path, capsys
+):
+    assert run(seeded_db, creds_path, "backup") == 0
+    capsys.readouterr()
+
+    fresh = tmp_path / "new-machine.db"
+    assert run(fresh, creds_path, "restore", "--yes") == 0
+
+    conn = db.connect(fresh)
+    try:
+        assert [row["name"] for row in core.list_habits(conn)] == ["read", "unused"]
+        assert [day.isoformat() for day in core.completions(conn, "read")] == [
+            "2024-01-01",
+            "2024-01-02",
+        ]
+        assert core.completions(conn, "unused") == []
+        assert core.longest_streak(conn, "read") == 2
+    finally:
+        conn.close()
+
+    assert "restored 2 habit(s) and 2 completion(s)" in capsys.readouterr().out
+
+
+def test_restore_picks_the_most_recent_backup(seeded_db, creds_path, cloud, capsys):
+    cloud.put(
+        "test-bucket",
+        "habittracker/habits-20240101-000000.csv",
+        "habit,created_at,done_on\nold,2024-01-01,2024-01-01\n",
+    )
+    cloud.put(
+        "test-bucket",
+        "habittracker/habits-20240301-000000.csv",
+        "habit,created_at,done_on\nnew,2024-03-01,2024-03-01\n",
+    )
+
+    assert run(seeded_db, creds_path, "restore", "--yes") == 0
+
+    conn = db.connect(seeded_db)
+    try:
+        assert [row["name"] for row in core.list_habits(conn)] == ["new"]
+    finally:
+        conn.close()
+    assert "habits-20240301-000000.csv" in capsys.readouterr().out
+
+
+def test_restore_can_target_a_specific_key(seeded_db, creds_path, cloud):
+    cloud.put(
+        "test-bucket",
+        "habittracker/habits-20240101-000000.csv",
+        "habit,created_at,done_on\nold,2024-01-01,2024-01-01\n",
+    )
+    cloud.put(
+        "test-bucket",
+        "habittracker/habits-20240301-000000.csv",
+        "habit,created_at,done_on\nnew,2024-03-01,2024-03-01\n",
+    )
+
+    assert (
+        run(
+            seeded_db,
+            creds_path,
+            "restore",
+            "--yes",
+            "--key",
+            "habittracker/habits-20240101-000000.csv",
+        )
+        == 0
+    )
+
+    conn = db.connect(seeded_db)
+    try:
+        assert [row["name"] for row in core.list_habits(conn)] == ["old"]
+    finally:
+        conn.close()
+
+
+def test_restore_without_any_backups(seeded_db, creds_path, cloud, capsys):
+    assert run(seeded_db, creds_path, "restore", "--yes") == 1
+    assert "no backups found" in capsys.readouterr().err
+
+
+def test_restore_to_csv_leaves_the_database_alone(
+    seeded_db, creds_path, cloud, tmp_path, capsys
+):
+    cloud.put(
+        "test-bucket",
+        "habittracker/habits-20240301-000000.csv",
+        "habit,created_at,done_on\nnew,2024-03-01,2024-03-01\n",
+    )
+    target = tmp_path / "downloaded.csv"
+
+    assert run(seeded_db, creds_path, "restore", "--to-csv", str(target)) == 0
+
+    assert "new,2024-03-01,2024-03-01" in target.read_text(encoding="utf-8")
+    conn = db.connect(seeded_db)
+    try:
+        assert [row["name"] for row in core.list_habits(conn)] == ["read", "unused"]
+    finally:
+        conn.close()
+    assert str(target) in capsys.readouterr().out
+
+
+def test_restore_needs_confirmation_when_not_a_terminal(
+    seeded_db, creds_path, cloud, capsys
+):
+    cloud.put(
+        "test-bucket",
+        "habittracker/habits-20240301-000000.csv",
+        "habit,created_at,done_on\nnew,2024-03-01,2024-03-01\n",
+    )
+
+    assert run(seeded_db, creds_path, "restore") == 1
+
+    captured = capsys.readouterr()
+    assert "re-run with --yes" in captured.err
+    assert "restore cancelled" in captured.out
+
+    conn = db.connect(seeded_db)
+    try:
+        assert [row["name"] for row in core.list_habits(conn)] == ["read", "unused"]
+    finally:
+        conn.close()
+
+
+def test_restore_rejects_a_corrupt_backup(seeded_db, creds_path, cloud, capsys):
+    cloud.put(
+        "test-bucket",
+        "habittracker/habits-20240301-000000.csv",
+        "habit,created_at\nbroken,2024-03-01\n",
+    )
+
+    assert run(seeded_db, creds_path, "restore", "--yes") == 1
+    assert "done_on" in capsys.readouterr().err
+
+    conn = db.connect(seeded_db)
+    try:
+        assert [row["name"] for row in core.list_habits(conn)] == ["read", "unused"]
+    finally:
+        conn.close()
