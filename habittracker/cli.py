@@ -2,8 +2,9 @@
 
 import argparse
 import sys
+from pathlib import Path
 
-from . import db
+from . import db, exporter
 from .core import (
     HabitError,
     add_habit,
@@ -39,6 +40,11 @@ def build_parser():
 
     p_streak = sub.add_parser("streak", help="show the streak for one habit")
     p_streak.add_argument("name")
+
+    p_export = sub.add_parser("export", help="write the full history to a CSV file")
+    p_export.add_argument(
+        "-o", "--output", help="CSV path (default: habits-<timestamp>.csv)"
+    )
 
     return parser
 
@@ -95,12 +101,19 @@ def cmd_streak(conn, args):
     )
 
 
+def cmd_export(conn, args):
+    path = Path(args.output) if args.output else Path(exporter.default_export_name())
+    rows = exporter.write_csv(conn, path)
+    print("exported %d row(s) to %s" % (rows, path))
+
+
 COMMANDS = {
     "add": cmd_add,
     "list": cmd_list,
     "done": cmd_done,
     "undone": cmd_undone,
     "streak": cmd_streak,
+    "export": cmd_export,
 }
 
 
