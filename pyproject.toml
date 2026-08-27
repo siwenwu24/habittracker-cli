@@ -1,0 +1,15 @@
+[project]
+name = "habittracker"
+version = "0.1.0"
+description = "A small habit tracker CLI backed by SQLite"
+requires-python = ">=3.8"
+
+[project.scripts]
+habits = "habittracker.cli:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
