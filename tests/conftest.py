@@ -25,3 +25,18 @@ def seeded_db(db_path):
     core.mark_done(connection, "read", "2024-01-02")
     connection.close()
     return db_path
+
+
+@pytest.fixture
+def fake_client():
+    from tests.fakes import FakeS3Client
+
+    return FakeS3Client()
+
+
+@pytest.fixture
+def store(fake_client):
+    from habittracker.storage import BackupStore
+    from tests.fakes import CREDENTIALS
+
+    return BackupStore(CREDENTIALS, client=fake_client)
